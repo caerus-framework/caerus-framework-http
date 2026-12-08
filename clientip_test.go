@@ -1,6 +1,7 @@
 package cf_http
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -123,4 +124,47 @@ func TestSetForwardedClientIP(t *testing.T) {
 	if got := bad.Header.Get("X-Forwarded-For"); got != "keep-me" {
 		t.Fatalf("invalid ip changed the header: %q", got)
 	}
+}
+
+// fuzzTrustedPeer is an independent copy of the trusted-proxy rule, so the
+// fuzz oracle does not call the code it checks.
+func fuzzTrustedPeer(host string) bool {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
+func FuzzTrustedIngressClientIP(f *testing.F) {
+	f.Add("10.0.0.148:443", "192.0.2.20, 203.0.113.10, 10.0.0.50", "203.0.113.10")
+	f.Add("203.0.113.9:443", "10.0.0.1", "")
+	f.Add("10.0.0.148:443", "", "")
+	f.Add("10.0.0.148:443", ", ,, garbage, [::1]", "not-an-ip")
+	f.Add("[::1]:443", "2001:db8::7, 10.0.0.2", "")
+	f.Add("", "", "")
+	f.Fuzz(func(t *testing.T, remote, xff, envoy string) {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		r.RemoteAddr = remote
+		if xff != "" {
+			r.Header.Set("X-Forwarded-For", xff)
+		}
+		if envoy != "" {
+			r.Header.Set("X-Envoy-External-Address", envoy)
+		}
+		got := TrustedIngressClientIP(r)
+		peer := clientHost(remote)
+		if !fuzzTrustedPeer(peer) {
+			if got != peer {
+				t.Fatalf("public peer %q: headers changed the client to %q", remote, got)
+			}
+			return
+		}
+		if got == peer {
+			return
+		}
+		if net.ParseIP(got) == nil {
+			t.Fatalf("trusted peer %q: client %q is not an IP (xff %q, envoy %q)", remote, got, xff, envoy)
+		}
+	})
 }

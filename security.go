@@ -483,6 +483,12 @@ func validateOriginHeader(origin, host string, secure bool, trusted []string) bo
 		return false
 	}
 
+	// A browser never sends userinfo in Origin. url.Parse reads
+	// "https://evil@api.example.com" as host api.example.com, so reject it here.
+	if u.User != nil {
+		return false
+	}
+
 	if secure && u.Scheme != "https" {
 		return false
 	}
@@ -495,6 +501,12 @@ func validateOriginHeader(origin, host string, secure bool, trusted []string) bo
 func validateRefererHeader(referer, host string, secure bool, trusted []string) bool {
 	u, err := url.Parse(referer)
 	if err != nil {
+		return false
+	}
+
+	// Same as Origin: userinfo is never sent by a browser, and url.Parse would
+	// otherwise read the host past the "@".
+	if u.User != nil {
 		return false
 	}
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -884,4 +885,80 @@ func TestCSRFSecureDefaultsTrue(t *testing.T) {
 	if !csrfCookie.Secure {
 		t.Fatal("CSRF cookie Secure should default to true when cfg.Secure is nil")
 	}
+}
+
+// fuzzTrustedHost is the only allowlist entry in the origin fuzz targets.
+const fuzzTrustedHost = "api.example.com"
+
+var fuzzOriginSeeds = []string{
+	"https://api.example.com",
+	"https://api.example.com.evil",
+	"https://evil@api.example.com",
+	"https://api.example.com%2eevil",
+	"https://API.example.com",
+	"http://api.example.com",
+	"https://[::1",
+	"null",
+	"",
+}
+
+// checkOriginAccepted is the property both origin targets share: an accepted
+// origin or referer is https (when secure), has no userinfo, and its host is
+// the allowlist entry.
+func checkOriginAccepted(t *testing.T, raw string, secure bool) {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("accepted unparseable %q: %v", raw, err)
+	}
+	if u.User != nil {
+		t.Fatalf("accepted userinfo in %q", raw)
+	}
+	if !strings.EqualFold(u.Host, fuzzTrustedHost) {
+		t.Fatalf("accepted host %q for %q", u.Host, raw)
+	}
+	if secure && u.Scheme != "https" {
+		t.Fatalf("accepted scheme %q for %q with secure=true", u.Scheme, raw)
+	}
+}
+
+func FuzzValidateOriginHeader(f *testing.F) {
+	for _, s := range fuzzOriginSeeds {
+		f.Add(s, true)
+		f.Add(s, false)
+	}
+	trusted := []string{fuzzTrustedHost}
+	f.Fuzz(func(t *testing.T, origin string, secure bool) {
+		if validateOriginHeader(origin, "evil.example", secure, trusted) {
+			checkOriginAccepted(t, origin, secure)
+		}
+	})
+}
+
+func FuzzValidateRefererHeader(f *testing.F) {
+	for _, s := range fuzzOriginSeeds {
+		f.Add(s+"/app", true)
+		f.Add(s+"/app", false)
+	}
+	trusted := []string{fuzzTrustedHost}
+	f.Fuzz(func(t *testing.T, referer string, secure bool) {
+		if validateRefererHeader(referer, "evil.example", secure, trusted) {
+			checkOriginAccepted(t, referer, secure)
+		}
+	})
+}
+
+func FuzzValidateTrustedHost(f *testing.F) {
+	for _, s := range []string{"api.example.com", "", " ", "https://api.example.com", "api.example.com/x", "api.example.com.evil"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, h string) {
+		if err := validateTrustedHost(h); err != nil {
+			return
+		}
+		trimmed := strings.TrimSpace(h)
+		if trimmed == "" || strings.Contains(trimmed, "://") || strings.Contains(trimmed, "/") {
+			t.Fatalf("accepted trusted host %q", h)
+		}
+	})
 }
